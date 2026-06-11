@@ -52,30 +52,40 @@ if (fs.existsSync(envPath)) {
   logInfo('No .env file found, using defaults');
 }
 
-const REDIRECT_URL = process.env.REDIRECT_URL || 'https://qa-summit.dev.ad.acrometis.com/#/sso';
+const REDIRECT_URL = process.env.REDIRECT_URL || 'http://localhost:4200/#/sso';
+const SAAS_ID = process.env.SAAS_ID || '';
+const IDP_ID = process.env.IDP_ID || 'MockLocalIDP';
+const APPLICATION_NAME = process.env.APPLICATION_NAME || 'CEP';
+const MAIL_DOMAIN = process.env.MAIL_DOMAIN || 'example.com';
+const ACTION_TAG = process.env.ACTION_TAG || 'Home';
+const SITE_CODE = process.env.SITE_CODE || '';
 
-// --- Mock user data ---
-const MOCK_USERS = {
-  default: {
-    'pingone.saas.id': '131cd755-2068-4007-b773-c5ac678ccc66',
-    'pingone.idp.id': 'MockLocalIDP',
-    'pingone.subject.from.idp': 'LOCAL\\\\TestUser',
-    'glempid': 'Test.User',
-    'ApplicationName': 'CEP',
+// Build mock user data from env + login input
+function buildUserData(username) {
+  const parts = username.split('.');
+  const givenname = parts[0] || username;
+  const sn = parts.length > 1 ? parts.slice(1).join('.') : '';
+
+  return {
+    'pingone.saas.id': SAAS_ID,
+    'pingone.idp.id': IDP_ID,
+    'pingone.subject.from.idp': `LOCAL\\\\${username}`,
+    'glempid': username,
+    'ApplicationName': APPLICATION_NAME,
     'pingone.nameid.format': 'urn\\:oasis\\:names\\:tc\\:SAML\\:1.1\\:nameid-format\\:unspecified',
-    'mail': 'test.user@acrometis.com',
-    'ActionTag': 'Home',
-    'SiteCode': 'CPC',
+    'mail': `${username.toLowerCase()}@${MAIL_DOMAIN}`,
+    'ActionTag': ACTION_TAG,
+    'SiteCode': SITE_CODE,
     'pingone.nameid.qualifier': '',
     'ClaimNumber': '',
     'pingone.assertion.id': '_' + crypto.randomBytes(16).toString('hex'),
-    'sn': 'User',
-    'pingone.subject': 'LOCAL\\\\TestUser',
-    'givenname': 'Test',
+    'sn': sn,
+    'pingone.subject': `LOCAL\\\\${username}`,
+    'givenname': givenname,
     'pingone.authninstant': Date.now().toString(),
     'pingone.authn.context': 'urn\\:oasis\\:names\\:tc\\:SAML\\:2.0\\:ac\\:classes\\:Password'
-  }
-};
+  };
+}
 
 // Store tokens from the login page
 const activeTokens = new Map();
@@ -182,18 +192,17 @@ const server = http.createServer((req, res) => {
         return;
       }
 
-      // Check if token exists (or just return default mock data)
+      // Check if token exists
       const tokenData = activeTokens.get(tokenId);
-      const userData = { ...MOCK_USERS.default };
+      let userData;
 
-      // If we have a real token, customize the response
       if (tokenData) {
-        userData['glempid'] = tokenData.username;
-        userData['pingone.assertion.id'] = '_' + crypto.randomBytes(16).toString('hex');
+        userData = buildUserData(tokenData.username);
         userData['pingone.authninstant'] = tokenData.createdAt.toString();
         activeTokens.delete(tokenId);
         logInfo(`TXS token exchange successful for user: ${tokenData.username}`);
       } else {
+        userData = buildUserData('Unknown.User');
         logInfo(`TXS token exchange with unknown token, returning default user`);
       }
 
@@ -253,9 +262,9 @@ function getLoginPage(redirectUrl) {
     <form method="POST" action="/server.js/authenticate">
       <input type="hidden" name="redirect" value="${redirectUrl}" />
       <label for="username">Username (glempid)</label>
-      <input type="text" id="username" name="username" value="jose.euvin" required />
+      <input type="text" id="username" name="username" placeholder="Enter username" required />
       <label for="password">Password (ignored)</label>
-      <input type="password" id="password" name="password" value="anything" />
+      <input type="password" id="password" name="password" placeholder="Enter password" />
       <button type="submit">Sign On</button>
     </form>
   </div>
