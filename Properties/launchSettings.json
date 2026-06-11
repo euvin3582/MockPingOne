@@ -1,0 +1,9 @@
+{
+  "profiles": {
+    "MockPingOne": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "applicationUrl": "https://localhost:5199;http://localhost:5198"
+    }
+  }
+}
