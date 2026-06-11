@@ -1,8 +1,60 @@
 const http = require('http');
 const url = require('url');
 const crypto = require('crypto');
+const fs = require('fs');
+const pathModule = require('path');
 
-// Mock user database - add/modify users here
+// --- Logging ---
+const logsDir = pathModule.join(__dirname, 'logs');
+if (!fs.existsSync(logsDir)) {
+  fs.mkdirSync(logsDir, { recursive: true });
+}
+
+function getLogFileName() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}.log`;
+}
+
+function log(level, message) {
+  const timestamp = new Date().toISOString();
+  const entry = `[${timestamp}] [${level}] ${message}\n`;
+  try {
+    fs.appendFileSync(pathModule.join(logsDir, getLogFileName()), entry);
+  } catch (e) {
+    // Fallback to stdout if file write fails
+    process.stdout.write(entry);
+  }
+}
+
+function logInfo(message) { log('INFO', message); }
+function logError(message) { log('ERROR', message); }
+
+// --- Load .env file ---
+const envPath = pathModule.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  const lines = fs.readFileSync(envPath, 'utf8').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed && !trimmed.startsWith('#')) {
+      const eqIndex = trimmed.indexOf('=');
+      if (eqIndex > 0) {
+        const key = trimmed.substring(0, eqIndex).trim();
+        const value = trimmed.substring(eqIndex + 1).trim();
+        // Don't override existing env vars (e.g., PORT set by iisnode)
+        if (!process.env[key]) {
+          process.env[key] = value;
+        }
+      }
+    }
+  }
+  logInfo('Loaded .env file');
+} else {
+  logInfo('No .env file found, using defaults');
+}
+
+const REDIRECT_URL = process.env.REDIRECT_URL || 'https://qa-summit.dev.ad.acrometis.com/#/sso';
+
+// --- Mock user data ---
 const MOCK_USERS = {
   default: {
     'pingone.saas.id': '131cd755-2068-4007-b773-c5ac678ccc66',
@@ -28,12 +80,21 @@ const MOCK_USERS = {
 // Store tokens from the login page
 const activeTokens = new Map();
 
-const PORT = process.env.PORT || 9090;
+// --- Global error handlers ---
+process.on('uncaughtException', (err) => {
+  logError(`Uncaught exception: ${err.message}`);
+  logError(err.stack || '');
+});
 
+process.on('unhandledRejection', (reason) => {
+  logError(`Unhandled rejection: ${reason}`);
+});
+
+// --- HTTP Server ---
 const server = http.createServer((req, res) => {
   const parsedUrl = url.parse(req.url, true);
   // Strip /server.js prefix added by iisnode
-  const path = parsedUrl.pathname.replace(/^\/server\.js/, '') || '/';
+  const reqPath = parsedUrl.pathname.replace(/^\/server\.js/, '') || '/';
 
   // CORS headers
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -46,103 +107,124 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Login page - simulates PingOne login UI
-  if (path === '/login' || path === '/') {
-    const redirectUrl = parsedUrl.query.redirect || 'http://localhost:4200/#/sso';
-    res.writeHead(200, { 'Content-Type': 'text/html' });
-    res.end(getLoginPage(redirectUrl));
-    return;
-  }
+  try {
+    // Login page - simulates PingOne login UI
+    if (reqPath === '/login' || reqPath === '/') {
+      const redirectUrl = parsedUrl.query.redirect || REDIRECT_URL;
+      logInfo(`Login page requested, redirect target configured`);
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(getLoginPage(redirectUrl));
+      return;
+    }
 
-  // Handle login form submission - generates tokenid and redirects
-  if (path === '/authenticate' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      const params = new URLSearchParams(body);
-      const username = params.get('username');
-      const redirectUrl = params.get('redirect') || 'http://localhost:4200/#/sso';
+    // Handle login form submission - generates tokenid and redirects
+    if (reqPath === '/authenticate' && req.method === 'POST') {
+      let body = '';
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        try {
+          const params = new URLSearchParams(body);
+          const username = params.get('username');
+          const redirectUrl = params.get('redirect') || REDIRECT_URL;
 
-      // Generate a token
-      const tokenId = crypto.randomBytes(16).toString('hex');
-      const agentId = 'mock-agent-' + crypto.randomBytes(4).toString('hex');
+          // Generate a token
+          const tokenId = crypto.randomBytes(16).toString('hex');
+          const agentId = 'mock-agent-' + crypto.randomBytes(4).toString('hex');
 
-      // Store the token with user info
-      activeTokens.set(tokenId, {
-        username: username,
-        createdAt: Date.now()
+          // Store the token with user info
+          activeTokens.set(tokenId, {
+            username: username,
+            createdAt: Date.now()
+          });
+
+          // Redirect to the Angular app with tokenid and agentid
+          let redirectTo;
+          if (redirectUrl.includes('#')) {
+            const separator = redirectUrl.includes('?') ? '&' : '?';
+            redirectTo = `${redirectUrl}${separator}tokenid=${tokenId}&agentid=${agentId}`;
+          } else {
+            redirectTo = `${redirectUrl}/#/sso?tokenid=${tokenId}&agentid=${agentId}`;
+          }
+
+          logInfo(`Authentication successful for user: ${username}`);
+          res.writeHead(302, { 'Location': redirectTo });
+          res.end();
+        } catch (err) {
+          logError(`Error in /authenticate: ${err.message}`);
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('Internal Server Error');
+        }
       });
+      req.on('error', (err) => {
+        logError(`Request error in /authenticate: ${err.message}`);
+      });
+      return;
+    }
 
-      // Redirect to the Angular app with tokenid and agentid
-      let redirectTo;
-      if (redirectUrl.includes('#')) {
-        const separator = redirectUrl.includes('?') ? '&' : '?';
-        redirectTo = `${redirectUrl}${separator}tokenid=${tokenId}&agentid=${agentId}`;
-      } else {
-        redirectTo = `${redirectUrl}/#/sso?tokenid=${tokenId}&agentid=${agentId}`;
+    // TXS Token Exchange endpoint - mimics /sso/TXS/2.0/2/{tokenid}
+    if (reqPath.startsWith('/sso/TXS/2.0/2/')) {
+      // Validate Basic auth header exists (do not log its value)
+      const authHeader = req.headers['authorization'];
+      if (!authHeader || !authHeader.startsWith('Basic ')) {
+        logError('TXS request missing authorization header');
+        res.writeHead(401, { 'Content-Type': 'text/plain' });
+        res.end('Unauthorized: Missing or invalid Authorization header');
+        return;
       }
 
-      console.log(`[AUTH] Redirecting to: ${redirectTo}`);
-      res.writeHead(302, { 'Location': redirectTo });
-      res.end();
-    });
-    return;
-  }
+      // Extract token ID from URL
+      const tokenId = reqPath.replace('/sso/TXS/2.0/2/', '');
 
-  // TXS Token Exchange endpoint - mimics /sso/TXS/2.0/2/{tokenid}
-  if (path.startsWith('/sso/TXS/2.0/2/')) {
-    // Validate Basic auth header
-    const authHeader = req.headers['authorization'];
-    if (!authHeader || !authHeader.startsWith('Basic ')) {
-      res.writeHead(401, { 'Content-Type': 'text/plain' });
-      res.end('Unauthorized: Missing or invalid Authorization header');
+      if (!tokenId) {
+        logError('TXS request with empty token ID');
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Bad Request: No token ID provided');
+        return;
+      }
+
+      // Check if token exists (or just return default mock data)
+      const tokenData = activeTokens.get(tokenId);
+      const userData = { ...MOCK_USERS.default };
+
+      // If we have a real token, customize the response
+      if (tokenData) {
+        userData['glempid'] = tokenData.username;
+        userData['pingone.assertion.id'] = '_' + crypto.randomBytes(16).toString('hex');
+        userData['pingone.authninstant'] = tokenData.createdAt.toString();
+        activeTokens.delete(tokenId);
+        logInfo(`TXS token exchange successful for user: ${tokenData.username}`);
+      } else {
+        logInfo(`TXS token exchange with unknown token, returning default user`);
+      }
+
+      // Return the SAML attributes in PingOne's format (newline-delimited key=value)
+      const response = Object.entries(userData)
+        .map(([key, value]) => `${key}=${value}`)
+        .join('\r\n');
+
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(response);
       return;
     }
 
-    // Extract token ID from URL
-    const tokenId = path.replace('/sso/TXS/2.0/2/', '');
-
-    if (!tokenId) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
-      res.end('Bad Request: No token ID provided');
+    // Health check
+    if (reqPath === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', activeTokens: activeTokens.size }));
       return;
     }
 
-    // Check if token exists (or just return default mock data)
-    const tokenData = activeTokens.get(tokenId);
-    const userData = { ...MOCK_USERS.default };
+    // 404
+    logInfo(`404 - Path not found: ${reqPath}`);
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not Found');
 
-    // If we have a real token, customize the response
-    if (tokenData) {
-      userData['glempid'] = tokenData.username;
-      userData['pingone.assertion.id'] = '_' + crypto.randomBytes(16).toString('hex');
-      userData['pingone.authninstant'] = tokenData.createdAt.toString();
-      activeTokens.delete(tokenId);
-    }
-
-    // Return the SAML attributes in PingOne's format (newline-delimited key=value)
-    const response = Object.entries(userData)
-      .map(([key, value]) => `${key}=${value}`)
-      .join('\r\n');
-
-    console.log(`[TXS] Token exchange for: ${tokenId}`);
-    console.log(`[TXS] Returning user: ${userData['glempid']}`);
-
-    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end(response);
-    return;
+  } catch (err) {
+    logError(`Unhandled error processing ${req.method} ${reqPath}: ${err.message}`);
+    logError(err.stack || '');
+    res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end('Internal Server Error');
   }
-
-  // Health check
-  if (path === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', activeTokens: activeTokens.size }));
-    return;
-  }
-
-  // 404
-  res.writeHead(404, { 'Content-Type': 'text/plain' });
-  res.end('Not Found');
 });
 
 function getLoginPage(redirectUrl) {
@@ -171,9 +253,9 @@ function getLoginPage(redirectUrl) {
     <form method="POST" action="/server.js/authenticate">
       <input type="hidden" name="redirect" value="${redirectUrl}" />
       <label for="username">Username (glempid)</label>
-      <input type="text" id="username" name="username" placeholder="Enter username" required />
+      <input type="text" id="username" name="username" value="jose.euvin" required />
       <label for="password">Password (ignored)</label>
-      <input type="password" id="password" name="password" placeholder="Enter password" />
+      <input type="password" id="password" name="password" value="anything" />
       <button type="submit">Sign On</button>
     </form>
   </div>
@@ -181,6 +263,7 @@ function getLoginPage(redirectUrl) {
 </html>`;
 }
 
-server.listen(PORT, () => {
-  console.log(`Mock PingOne SSO Server running on port ${PORT}`);
+server.listen(process.env.PORT, () => {
+  logInfo(`Server started on port/pipe: ${process.env.PORT}`);
+  logInfo(`Redirect URL: ${REDIRECT_URL}`);
 });
