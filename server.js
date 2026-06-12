@@ -147,13 +147,18 @@ const server = http.createServer((req, res) => {
             createdAt: Date.now()
           });
 
-          // Redirect to the Angular app with tokenid and agentid
+          // Redirect to the app with tokenid and agentid
+          // REDIRECT_URL supports {tokenid} and {agentid} placeholders
+          // If no placeholders found, appends as query params
           let redirectTo;
-          if (redirectUrl.includes('#')) {
-            const separator = redirectUrl.includes('?') ? '&' : '?';
-            redirectTo = `${redirectUrl}${separator}tokenid=${tokenId}&agentid=${agentId}`;
+          if (redirectUrl.includes('{tokenid}') || redirectUrl.includes('{agentid}')) {
+            redirectTo = redirectUrl
+              .replace('{tokenid}', tokenId)
+              .replace('{agentid}', agentId);
+          } else if (redirectUrl.includes('?')) {
+            redirectTo = `${redirectUrl}&tokenid=${tokenId}&agentid=${agentId}`;
           } else {
-            redirectTo = `${redirectUrl}/#/sso?tokenid=${tokenId}&agentid=${agentId}`;
+            redirectTo = `${redirectUrl}?tokenid=${tokenId}&agentid=${agentId}`;
           }
 
           logInfo(`Authentication successful for user: ${username}`);
